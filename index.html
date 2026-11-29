@@ -599,6 +599,16 @@ textarea.inp{height:auto;min-height:76px;padding:11px 14px;resize:vertical;line-
 .gf>:last-child{margin-bottom:auto}
 .gf{justify-content:flex-start}
 
+/* ───── пересылка и ответ свайпом ───── */
+.m{touch-action:pan-y}
+.m .bw{transition:transform .18s ease-out}
+.m.swiping .bw{transition:none}
+.swipe-ic{position:absolute;right:4px;top:50%;width:32px;height:32px;margin-top:-16px;border-radius:50%;display:grid;place-items:center;background:rgba(20,40,48,.45);color:#fff;opacity:0;transform:scale(.6);pointer-events:none;transition:opacity .12s,transform .12s,background .12s}
+.swipe-ic .ic{width:18px;height:18px}
+.m.swipe-ready .swipe-ic{background:var(--accent)}
+.fwd{display:flex;align-items:center;gap:5px;margin:0 0 3px;font-size:13px;font-weight:600;color:var(--accent-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m.out .fwd{color:var(--out-mute)}
+.fwd .ic{width:14px;height:14px;flex:none}
 </style>
 
 <style>html,body{margin:0;height:100%}</style>
@@ -627,6 +637,7 @@ textarea.inp{height:auto;min-height:76px;padding:11px 14px;resize:vertical;line-
     <symbol id="i-clip" viewBox="0 0 24 24"><path d="M21.4 11.1l-8.9 8.9a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-8.9 8.9a1.8 1.8 0 0 1-2.6-2.6l8.1-8.1"/></symbol>
     <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M8 14.2s1.4 2.3 4 2.3 4-2.3 4-2.3M9 9.6v.1M15 9.6v.1"/></symbol>
     <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 14.5L4 9l5.5-5.5"/><path d="M20 20v-6.5A4.5 4.5 0 0 0 15.5 9H4"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M14.5 14.5L20 9l-5.5-5.5"/><path d="M4 20v-6.5A4.5 4.5 0 0 1 8.5 9H20"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2.2"/><path d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3.5 6h17M9 6V4h6v2M18.5 6l-.9 13.2a2 2 0 0 1-2 1.8H8.4a2 2 0 0 1-2-1.8L5.5 6M10 10.5v6M14 10.5v6"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.8l4.8 4.8L19.5 7"/></symbol>
@@ -1436,12 +1447,14 @@ function loadPrefs() {
   S.recent = Array.isArray(p.recent) ? p.recent : [];
 }
 function savePrefs() { LS.set(K('prefs'), { set: S.set, pins: S.pins, mutes: S.mutes, recent: S.recent.slice(0, 24) }); }
+let nativeSync = () => {};
 function applyTheme() {
   const t = LS.get('soroka:theme', 'system');
   const r = document.documentElement;
   if (t === 'light' || t === 'dark') r.setAttribute('data-theme', t);
   else if (HOST_THEME) r.setAttribute('data-theme', HOST_THEME);
   else r.removeAttribute('data-theme');
+  nativeSync();
 }
 function applyFs() {
   const px = { s: '14px', m: '15.5px', l: '17.5px' }[S.set.fs] || '15.5px';
@@ -2189,7 +2202,9 @@ Presence.subs.add(() => {
 
 /* ===== сообщения: отрисовка ленты ===== */
 const kb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
-const previewTextOf = m => m.img ? '📷 ' + (m.x ? clip(oneLine(plainText(m.x)), 80) : 'Фото') : clip(oneLine(plainText(m.x)), 120);
+const FWD_RE = /^↪ Переслано от ([^\n]{1,80})(?:\n|$)/;
+const stripFwd = s => String(s || '').replace(FWD_RE, '');
+const previewTextOf = m => { const x = stripFwd(m.x); return m.img ? '📷 ' + (x ? clip(oneLine(plainText(x)), 80) : 'Фото') : clip(oneLine(plainText(x)), 120); };
 
 function visibleMsgs() {
   if (S.cur && S.cur.kind === 'bot' && S.tmp) return S.msgs.concat([{ id: 'tmp', u: 'bot', t: Math.max(S.tmp.t, (S.msgs.length ? S.msgs[S.msgs.length - 1].t : 0) + 1), x: S.tmp.x, streaming: !!S.tmp.streaming, err: S.tmp.err || '' }]);
@@ -2304,7 +2319,8 @@ function msgEl(m, f, st) {
   const kind = S.cur.kind;
   const group = kind === 'g';
   const u = userOf(m.u);
-  const text = m.x || '';
+  const fwdM = FWD_RE.exec(m.x || '');
+  const text = fwdM ? String(m.x).slice(fwdM[0].length) : (m.x || '');
   const hasImg = !!m.img;
   const el = h('div', { class: 'm ' + (mine ? 'out' : 'in') + (f.prev ? ' cont cont-prev' : '') + (f.next ? ' cont-next' : '') + (f.big ? ' big-emo' : '') + (m.id === 'tmp' ? ' tmp' : ''), 'data-id': m.id });
   if (group && !mine) {
@@ -2315,6 +2331,7 @@ function msgEl(m, f, st) {
   const bw = h('div', { class: 'bw' });
   const b = h('div', { class: 'b' + (!f.next ? ' tail' : '') + (hasImg ? ' has-img' : '') + (hasImg && text ? ' cap' : '') });
   if (group && !mine && !f.prev) b.append(h('div', { class: 'nm', style: 'color:var(--n' + safeColor(u.c) + ')', text: u.n, onclick: e => { e.stopPropagation(); showMenu({ x: e.clientX, y: e.clientY }, menu => menuItem(menu, 'user', 'Написать ' + firstName(u.n), () => openDm(m.u))); } }));
+  if (fwdM) b.append(h('div', { class: 'fwd' }, ic('forward'), 'Переслано от ' + fwdM[1]));
   if (m.r) b.append(quoteEl(m));
   if (hasImg) b.append(mediaEl(m.img));
   const meta = h('span', { class: 'meta' });
@@ -2364,6 +2381,45 @@ function bindMsgEvents(el, m) {
   el.addEventListener('pointerup', cancel);
   el.addEventListener('pointercancel', cancel);
   el.addEventListener('pointermove', e => { if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 12) cancel(); });
+
+  /* свайп влево по сообщению — «Ответить», как в Telegram */
+  if (!S.canWrite) return;
+  const bw = el.querySelector('.bw');
+  if (!bw) return;
+  const ico = h('span', { class: 'swipe-ic' }, ic('reply'));
+  el.append(ico);
+  let sw = null;
+  const reset = () => {
+    el.classList.remove('swiping', 'swipe-ready');
+    bw.style.transform = ''; ico.style.opacity = ''; ico.style.transform = '';
+    sw = null;
+  };
+  el.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch' || skip(e.target)) return;
+    sw = { x: e.clientX, y: e.clientY, on: false, ready: false };
+  });
+  el.addEventListener('pointermove', e => {
+    if (!sw) return;
+    const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+    if (!sw.on) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { sw = null; return; }
+      if (dx < -14 && Math.abs(dx) > Math.abs(dy) * 1.4) { sw.on = true; el.classList.add('swiping'); cancel(); }
+      else return;
+    }
+    const d = Math.min(0, Math.max(dx, -100));
+    const p = Math.min(1, -d / 70);
+    bw.style.transform = 'translateX(' + (d * 0.5) + 'px)';
+    ico.style.opacity = String(p);
+    ico.style.transform = 'scale(' + (0.6 + 0.4 * p) + ')';
+    const ready = -d >= 70;
+    if (ready !== sw.ready) {
+      sw.ready = ready;
+      el.classList.toggle('swipe-ready', ready);
+      if (ready) { try { if (navigator.vibrate) navigator.vibrate(12); } catch (err) { /* ignore */ } }
+    }
+  });
+  el.addEventListener('pointerup', () => { const go = !!(sw && sw.on && sw.ready); reset(); if (go) startReply(m); });
+  el.addEventListener('pointercancel', () => { if (sw) reset(); });
 }
 function openMsgMenu(m, x, y) {
   if (m.id === 'tmp' || m.k === 'sys' || !S.cur) return;
@@ -2380,13 +2436,53 @@ function openMsgMenu(m, x, y) {
       menu.append(bar);
     }
     if (S.canWrite) menuItem(menu, 'reply', 'Ответить', () => startReply(m));
-    if (m.x) menuItem(menu, 'copy', 'Копировать текст', async () => { toast((await copyText(m.x)) ? 'Скопировано' : 'Не удалось скопировать', { ms: 1800 }); });
+    if (S.canWrite && (m.x || m.img)) menuItem(menu, 'forward', 'Переслать', () => forwardMessage(m));
+    if (stripFwd(m.x)) menuItem(menu, 'copy', 'Копировать текст', async () => { toast((await copyText(stripFwd(m.x))) ? 'Скопировано' : 'Не удалось скопировать', { ms: 1800 }); });
     if (canPin) menuItem(menu, 'pin', pinned ? 'Открепить' : 'Закрепить', () => pinMessage(pinned ? null : m));
     if (mine && S.canWrite && kind !== 'bot') menuItem(menu, 'edit', 'Изменить', () => startEdit(m));
     if (kind === 'g' && mine) menuItem(menu, 'check2', 'Кто прочитал', () => showReaders(m));
     if (canDel) { menuSep(menu); menuItem(menu, 'trash', 'Удалить', () => deleteMessage(m), true); }
   });
 }
+/* ===== пересылка ===== */
+function forwardTargets() {
+  const items = [];
+  S.chats.forEach(c => items.push(modelFromChat(c)));
+  items.push(convModel('saved'));
+  items.forEach(t => { t.t = t.last ? (t.last.t || 0) : (t.chat ? (t.chat.at || 0) : 0); });
+  items.sort((a, b) => (Number(b.kind === 'saved') - Number(a.kind === 'saved')) || (b.t - a.t));
+  return items;
+}
+function forwardMessage(m) {
+  if (!S.canWrite || !m || m.id === 'tmp') return;
+  const md = openModal({ title: 'Переслать', foot: false });
+  const list = h('div', { class: 'picklist' });
+  const targets = forwardTargets();
+  const draw = q => {
+    list.replaceChildren();
+    const shown = targets.filter(t => !q || String(t.title).toLowerCase().indexOf(q) >= 0);
+    if (!shown.length) list.append(h('div', { class: 'list-empty', text: 'Ничего не найдено' }));
+    shown.forEach(t => list.append(h('button', { class: 'pick', type: 'button', onclick: () => { md.close(); sendForward(m, t); } },
+      avatar(t.av, 42),
+      h('span', { class: 'mt' }, h('b', { text: t.title }), h('small', { text: t.kind === 'saved' ? 'Ваши заметки' : (t.kind === 'g' ? 'Группа' : 'Личный чат') })))));
+  };
+  md.body.append(searchInput('Кому переслать', draw, 'fw-q'), list);
+  draw('');
+}
+async function sendForward(m, t) {
+  const who = userOf(m.u).n || 'Неизвестный';
+  const body = FWD_RE.test(m.x || '') ? String(m.x) : '↪ Переслано от ' + who + (m.x ? '\n' + m.x : '');
+  const cur = { key: t.key, kind: t.kind, cid: t.cid || null, peerId: t.peerId || null };
+  try {
+    await sendMessage({ cur, text: body, imgRef: m.img || null });
+    toast('Переслано: ' + t.title, { ms: 2200 });
+    openConv(t.key);
+  } catch (e) {
+    console.warn('forward', e);
+    toast(errText(e, 'Не удалось переслать'), { err: true });
+  }
+}
+
 function showReaders(m) {
   const chat = S.chats.get(S.cur.cid);
   if (!chat) return;
@@ -2676,7 +2772,7 @@ const lastOf = m => ({ i: m.id, u: m.u, t: m.t, n: m.n || 0, k: m.img ? 'img' : 
 const chatRefOf = cid => S.db.doc('chats/' + cid);
 
 async function sendMessage(o) {
-  const cur = S.cur;
+  const cur = o.cur || S.cur;
   const t = nextTs();
   const id = newMid();
   const msg = { u: S.uid, t, x: o.text || '' };
@@ -2685,6 +2781,9 @@ async function sendMessage(o) {
     const bid = newMid();
     await writeBlob(bid, o.img);
     msg.img = { b: bid, w: o.img.w, h: o.img.h, p: o.img.p };
+  } else if (o.imgRef && o.imgRef.b) {
+    msg.img = {};
+    Object.keys(o.imgRef).forEach(k => { if (o.imgRef[k] !== undefined) msg.img[k] = o.imgRef[k]; });
   }
   if (cur.cid) {
     const chat = S.chats.get(cur.cid);
@@ -3635,6 +3734,43 @@ function wireEvents() {
   }
 }
 
+/* ===== оболочка приложения (Android, Capacitor) ===== */
+function setupNative() {
+  const cap = window.Capacitor;
+  if (!(cap && cap.isNativePlatform && cap.isNativePlatform())) return;
+  document.documentElement.classList.add('native');
+  nativeSync = () => {
+    try {
+      const bars = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SorokaBars;
+      if (!bars) return;
+      const c = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
+      const mm = /^#([0-9a-f]{6})$/i.exec(c);
+      if (!mm) return;
+      const n = parseInt(mm[1], 16);
+      const lum = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+      const r = bars.setBars({ color: c, dark: lum < 0.5 });
+      if (r && r.catch) r.catch(() => {});
+    } catch (e) { /* ignore */ }
+  };
+  nativeSync();
+  try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => setTimeout(nativeSync, 0)); } catch (e) { /* ignore */ }
+  const App = cap.Plugins && cap.Plugins.App;
+  if (App && App.addListener) {
+    App.addListener('backButton', () => {
+      if ($('#layer .menu')) { closeMenu(); return; }
+      const lb = $('#layer .lightbox'); if (lb) { lb.remove(); return; }
+      if (modals.length) { modals[modals.length - 1].close(); return; }
+      if (!$('#emoji').hidden) { toggleEmoji(false); return; }
+      if (S.edit) { cancelEdit(); return; }
+      if (S.reply) { cancelReply(); return; }
+      if (S.find && S.find.open) { closeFind(); return; }
+      if (S.info) { toggleInfo(false); return; }
+      if (S.cur) { closeConv(); return; }
+      try { App.minimizeApp().catch(() => App.exitApp()); } catch (e) { App.exitApp(); }
+    });
+  }
+}
+setupNative();
 boot();
 
 
