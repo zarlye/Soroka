@@ -1,0 +1,94 @@
+name: Build Android app
+
+# Запуск вручную: вкладка Actions -> "Build Android app" -> Run workflow
+# Также собирается при каждом изменении index.html / config.js
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths: [index.html, config.js, .github/workflows/android.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Подготовить проект Capacitor
+        run: |
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/status-bar@7 @capacitor/splash-screen@7
+          npm install --save-dev @capacitor/assets
+          mkdir -p www
+          cp index.html config.js www/
+          npx cap init "Сорока" com.zarlye.soroka --web-dir www
+          npx cap add android
+
+      - name: Нарисовать иконку и заставку
+        run: |
+          pip install pillow
+          mkdir -p assets
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw
+          TEAL = (14, 124, 134, 255)
+          WHITE = (255, 255, 255, 255)
+
+          def bubble(size, scale, bg):
+              img = Image.new("RGBA", (size, size), bg)
+              d = ImageDraw.Draw(img)
+              w = size * scale
+              cx, cy = size / 2, size / 2 - size * scale * 0.04
+              l, t, r, b = cx - w / 2, cy - w * 0.36, cx + w / 2, cy + w * 0.36
+              d.rounded_rectangle([l, t, r, b], radius=w * 0.22, fill=WHITE)
+              # хвостик сообщения
+              d.polygon([(l + w * 0.14, b - w * 0.04), (l + w * 0.12, b + w * 0.22), (l + w * 0.38, b - w * 0.04)], fill=WHITE)
+              # три точки
+              rad = w * 0.06
+              for k in (-1, 0, 1):
+                  x = cx + k * w * 0.22
+                  y = (t + b) / 2
+                  d.ellipse([x - rad, y - rad, x + rad, y + rad], fill=TEAL)
+              return img
+
+          bubble(1024, 0.62, TEAL).save("assets/icon-only.png")
+          bubble(1024, 0.46, (0, 0, 0, 0)).save("assets/icon-foreground.png")
+          Image.new("RGBA", (1024, 1024), TEAL).save("assets/icon-background.png")
+          bubble(2732, 0.22, TEAL).save("assets/splash.png")
+          bubble(2732, 0.22, TEAL).save("assets/splash-dark.png")
+          PY
+          npx @capacitor/assets generate --android --iconBackgroundColor '#0e7c86' --splashBackgroundColor '#0e7c86'
+
+      - name: Синхронизировать и собрать APK
+        run: |
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Сохранить APK как файл сборки
+        uses: actions/upload-artifact@v4
+        with:
+          name: soroka-android
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Опубликовать APK в Releases (скачивание прямо с телефона)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Soroka.apk
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest Soroka.apk \
+            --title "Сорока для Android" \
+            --notes "Последняя сборка. Скачайте Soroka.apk и установите."
