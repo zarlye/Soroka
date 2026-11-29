@@ -1,12 +1,15 @@
 name: Build Android app
 
-# Запуск вручную: вкладка Actions -> "Build Android app" -> Run workflow
-# Также собирается при каждом изменении index.html / config.js
+# Запуск вручную: вкладка Actions -> "Build Android app" -> Run workflow.
+# Сборка также запускается при каждом изменении index.html / config.js
+# и раз в неделю (чтобы сохранялся один и тот же ключ подписи).
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1'
   push:
     branches: [main, master]
-    paths: [index.html, config.js, .github/workflows/android.yml]
+    paths: [index.html, config.js]
 
 permissions:
   contents: write
@@ -26,15 +29,127 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      # Один и тот же ключ подписи при каждой сборке: тогда новая версия
+      # устанавливается поверх старой, без удаления приложения.
+      - name: Ключ подписи
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: soroka-debug-keystore-v1
+
       - name: Подготовить проект Capacitor
         run: |
           npm init -y
-          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/status-bar@7 @capacitor/splash-screen@7
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/app@7 @capacitor/status-bar@7 @capacitor/splash-screen@7
           npm install --save-dev @capacitor/assets
           mkdir -p www
           cp index.html config.js www/
-          npx cap init "Сорока" com.zarlye.soroka --web-dir www
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.zarlye.soroka",
+            "appName": "Сорока",
+            "webDir": "www",
+            "android": {
+              "adjustMarginsForEdgeToEdge": "disable"
+            }
+          }
+          JSON
           npx cap add android
+
+      - name: Нативная часть (отступы под системные панели, клавиатура, цвет панелей)
+        run: |
+          D=android/app/src/main/java/com/zarlye/soroka
+          mkdir -p "$D"
+          cat > "$D/SorokaBarsPlugin.java" <<'JAVA'
+          package com.zarlye.soroka;
+
+          import android.graphics.Color;
+          import android.view.View;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "SorokaBars")
+          public class SorokaBarsPlugin extends Plugin {
+            @PluginMethod
+            public void setBars(final PluginCall call) {
+              final String color = call.getString("color", "#12191D");
+              final boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", true));
+              getActivity().runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                  try {
+                    View root = getActivity().findViewById(android.R.id.content);
+                    root.setBackgroundColor(Color.parseColor(color));
+                    WindowInsetsControllerCompat c = WindowCompat.getInsetsController(
+                        getActivity().getWindow(), getActivity().getWindow().getDecorView());
+                    c.setAppearanceLightStatusBars(!dark);
+                    c.setAppearanceLightNavigationBars(!dark);
+                    call.resolve();
+                  } catch (Exception e) {
+                    call.reject(String.valueOf(e.getMessage()));
+                  }
+                }
+              });
+            }
+          }
+          JAVA
+          cat > "$D/MainActivity.java" <<'JAVA'
+          package com.zarlye.soroka;
+
+          import android.content.res.Configuration;
+          import android.graphics.Color;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.View;
+          import androidx.core.graphics.Insets;
+          import androidx.core.view.OnApplyWindowInsetsListener;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              registerPlugin(SorokaBarsPlugin.class);
+              super.onCreate(savedInstanceState);
+
+              // Страница рисуется ниже строки состояния и выше навигационной панели,
+              // а при открытой клавиатуре поднимается над ней.
+              WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+              getWindow().setStatusBarColor(Color.TRANSPARENT);
+              getWindow().setNavigationBarColor(Color.TRANSPARENT);
+              if (Build.VERSION.SDK_INT >= 29) {
+                getWindow().setNavigationBarContrastEnforced(false);
+              }
+
+              boolean night = (getResources().getConfiguration().uiMode
+                  & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+              View root = findViewById(android.R.id.content);
+              root.setBackgroundColor(night ? Color.parseColor("#12191D") : Color.WHITE);
+              WindowInsetsControllerCompat c = WindowCompat.getInsetsController(
+                  getWindow(), getWindow().getDecorView());
+              c.setAppearanceLightStatusBars(!night);
+              c.setAppearanceLightNavigationBars(!night);
+
+              ViewCompat.setOnApplyWindowInsetsListener(root, new OnApplyWindowInsetsListener() {
+                @Override
+                public WindowInsetsCompat onApplyWindowInsets(View v, WindowInsetsCompat insets) {
+                  Insets bars = insets.getInsets(
+                      WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                  Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                  v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+                  return WindowInsetsCompat.CONSUMED;
+                }
+              });
+            }
+          }
+          JAVA
 
       - name: Нарисовать иконку и заставку
         run: |
@@ -69,6 +184,11 @@ jobs:
           bubble(2732, 0.22, TEAL).save("assets/splash-dark.png")
           PY
           npx @capacitor/assets generate --android --iconBackgroundColor '#0e7c86' --splashBackgroundColor '#0e7c86'
+
+      - name: Номер версии
+        run: |
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -nE "versionCode|versionName" android/app/build.gradle
 
       - name: Синхронизировать и собрать APK
         run: |
